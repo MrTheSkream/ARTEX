@@ -30,6 +30,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"strconv"
@@ -73,6 +74,11 @@ type Config struct {
 	// need a hostname rather than a URL. It does not start a DNS listener; the
 	// operator must point the wildcard at the tunnel.
 	Zone string
+	// TrustedProxies lists the reverse proxies (CIDRs or addresses, comma
+	// separated) whose X-Forwarded-For gives the callback's real peer.
+	TrustedProxies string
+
+	trusted []netip.Prefix
 }
 
 // FromEnv reads the OAST configuration. ok is false unless ARTEX_OAST is truthy.
@@ -84,6 +90,8 @@ func FromEnv() (Config, bool) {
 		Bind:      strings.TrimSpace(os.Getenv("ARTEX_OAST_BIND")),
 		PublicURL: strings.TrimSpace(os.Getenv("ARTEX_OAST_PUBLIC_URL")),
 		Zone:      strings.TrimSpace(os.Getenv("ARTEX_OAST_ZONE")),
+
+		TrustedProxies: strings.TrimSpace(os.Getenv("ARTEX_OAST_TRUSTED_PROXIES")),
 
 		AllowNonLoopback: truthy(os.Getenv("ARTEX_OAST_ALLOW_NONLOOPBACK")),
 	}
@@ -196,6 +204,11 @@ func validateConfig(cfg *Config) error {
 		}
 		cfg.Zone = strings.TrimSuffix(strings.ToLower(cfg.Zone), ".")
 	}
+	trusted, err := parseTrustedProxies(cfg.TrustedProxies)
+	if err != nil {
+		return err
+	}
+	cfg.trusted = trusted
 	return nil
 }
 
@@ -342,7 +355,7 @@ func (o *OAST) handle(w http.ResponseWriter, r *http.Request) {
 		Method:    truncateUTF8(r.Method, 16),
 		Host:      truncateUTF8(r.Host, 255),
 		Path:      truncateUTF8(r.URL.RequestURI(), 2048),
-		Peer:      truncateUTF8(remoteHost(r.RemoteAddr), 64),
+		Peer:      truncateUTF8(callbackPeer(r, o.cfg.trusted), 64),
 		UserAgent: truncateUTF8(r.UserAgent(), 512),
 		Body:      bodyText,
 	})
