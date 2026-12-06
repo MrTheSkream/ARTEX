@@ -2817,5 +2817,9 @@
   "Large file: shown as plain text without line numbers or highlighting.": "文件较大：以纯文本显示，不含行号和语法高亮。",
   "This image could not be displayed.": "无法显示此图片。",
   "Showing the last {shown} of {total}. Download the file to see all of it.": "仅显示 {total} 中的最后 {shown}。下载文件可查看全部内容。",
-  "Worker #{id} files": "执行器 #{id} 的文件"
+  "Worker #{id} files": "执行器 #{id} 的文件",
+  "Tab {n}": "标签页 {n}",
+  "Send history": "发送历史",
+  "Reset to the recorded request": "恢复为已录制的请求",
+  "Kept in memory for this browser session only; lost on reload.": "仅在本次浏览器会话的内存中保留；重新加载后丢失。"
 }

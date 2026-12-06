@@ -127,3 +127,95 @@ test("the blob marker of a spilled body is removed and flagged", () => {
   assert.equal(r.body, "preview text");
   assert.equal(r.bodyPreviewOnly, true);
 });
+
+// Session state of the Replay tab (src/lib/replay-session.ts).
+const sessionOutput = ts.transpileModule(fs.readFileSync(path.join(web, "src/lib/replay-session.ts"), "utf8"), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+}).outputText;
+const sessionExports = {};
+vm.runInNewContext(sessionOutput, { exports: sessionExports, Date });
+const S = sessionExports;
+const copy = (f) => ({ ...f });
+
+test("a new session has one active tab with the form", () => {
+  const s = S.newSession({ url: "a" });
+  assert.equal(s.tabs.length, 1);
+  assert.equal(S.activeTab(s).form.url, "a");
+  assert.equal(S.activeTab(s).id, s.activeId);
+});
+
+test("a new tab copies the active form and becomes active", () => {
+  let s = S.newSession({ url: "a" });
+  const first = s.activeId;
+  s = S.updateForm(s, first, (f) => ({ ...f, url: "b" }));
+  s = S.addTab(s, copy);
+  assert.equal(s.tabs.length, 2);
+  assert.notEqual(s.activeId, first);
+  assert.equal(S.activeTab(s).form.url, "b");
+  s = S.updateForm(s, s.activeId, (f) => ({ ...f, url: "c" }));
+  assert.equal(s.tabs[0].form.url, "b", "editing the copy leaves the original alone");
+});
+
+test("tabs are capped and the last tab cannot be closed", () => {
+  let s = S.newSession({});
+  for (let i = 0; i < S.MAX_TABS + 5; i++) s = S.addTab(s, copy);
+  assert.equal(s.tabs.length, S.MAX_TABS);
+  for (const t of [...s.tabs]) s = S.closeTab(s, t.id);
+  assert.equal(s.tabs.length, 1);
+  assert.equal(s.activeId, s.tabs[0].id);
+});
+
+test("closing the active tab activates its left neighbour", () => {
+  let s = S.newSession({ n: 1 });
+  s = S.addTab(s, (f) => ({ n: f.n + 1 }));
+  s = S.addTab(s, (f) => ({ n: f.n + 1 }));
+  const [a, b, c] = s.tabs.map((t) => t.id);
+  s = S.selectTab(s, b);
+  s = S.closeTab(s, b);
+  assert.equal(s.activeId, a);
+  s = S.closeTab(s, a);
+  assert.equal(s.activeId, c);
+});
+
+test("sends are recorded newest first, capped, and restorable", () => {
+  let s = S.newSession({ url: "u0" });
+  const id = s.activeId;
+  for (let i = 1; i <= S.MAX_HISTORY + 3; i++) {
+    s = S.startSend(s, id);
+    s = S.finishSend(s, id, { url: `u${i}` }, { result: { status: 200 + i, raw: `r${i}` } }, i);
+  }
+  const tab = S.activeTab(s);
+  assert.equal(tab.history.length, S.MAX_HISTORY);
+  assert.equal(tab.history[0].form.url, `u${S.MAX_HISTORY + 3}`);
+  assert.equal(tab.result.raw, `r${S.MAX_HISTORY + 3}`);
+  const older = tab.history[5];
+  s = S.restoreEntry(s, id, older.id);
+  assert.equal(S.activeTab(s).form.url, older.form.url);
+  assert.equal(S.activeTab(s).result.status, older.result.status);
+  s = S.clearHistory(s, id);
+  assert.equal(S.activeTab(s).history.length, 0);
+});
+
+test("an error is recorded and a large response is clipped in history only", () => {
+  let s = S.newSession({});
+  const id = s.activeId;
+  s = S.finishSend(s, id, {}, { error: { title: "Timed out", message: "x" } });
+  assert.equal(S.activeTab(s).result, null);
+  assert.equal(S.activeTab(s).history[0].error.title, "Timed out");
+  const big = "x".repeat(S.MAX_HISTORY_RAW_CHARS + 10);
+  s = S.finishSend(s, id, {}, { result: { raw: big } });
+  assert.equal(S.activeTab(s).result.raw.length, big.length, "the live result is complete");
+  assert.equal(S.activeTab(s).history[0].result.raw.length, S.MAX_HISTORY_RAW_CHARS);
+  assert.equal(S.activeTab(s).history[0].clipped, true);
+});
+
+test("the session cache keeps the most recently used exchanges", () => {
+  const c = new S.SessionCache(2);
+  c.set("a", 1);
+  c.set("b", 2);
+  assert.equal(c.get("a"), 1); // a is now the most recent
+  c.set("c", 3);
+  assert.equal(c.get("b"), undefined);
+  assert.equal(c.get("a"), 1);
+  assert.equal(c.size, 2);
+});
