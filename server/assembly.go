@@ -13,6 +13,7 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/oast"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/skill"
 	actool "github.com/Autumn-27/norma/tool"
@@ -294,6 +295,14 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 	// capture is on), so an off-capture binding simply never surfaces the tool.
 	trafficAgents, _ := json.Marshal([]string{"worker"})
 	for _, t := range traffic.SeedToolMetas() {
+		schema, _ := json.Marshal(t.InputSchema())
+		if err := pg.SeedTool(t.Name(), t.Description(), schema, trafficAgents); err != nil {
+			log.Printf("[tools] seed %s failed: %v", t.Name(), err)
+		}
+	}
+	// The OAST tools get the same default worker binding. They are offered at
+	// runtime only while the listener runs (ARTEX_OAST=1).
+	for _, t := range oast.SeedToolMetas() {
 		schema, _ := json.Marshal(t.InputSchema())
 		if err := pg.SeedTool(t.Name(), t.Description(), schema, trafficAgents); err != nil {
 			log.Printf("[tools] seed %s failed: %v", t.Name(), err)

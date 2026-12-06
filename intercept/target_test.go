@@ -460,6 +460,7 @@ func TestExtractSkipsNoTargetTools(t *testing.T) {
 		"TaskOutput", "TaskStop", "TaskList",
 		"add_intent", "insert_assets", "report_finding", "record_fact", "add_task_scope", "graph_overview",
 		"spawn_task", "ask_operator", "traffic_search", "traffic_get", "traffic_blob", "traffic_messages", "diff_identity",
+		"oast_token", "oast_poll",
 	} {
 		wantTargets(t, tool, targetsOf(tool, input))
 	}

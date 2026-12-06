@@ -46,6 +46,8 @@ var noTargetTools = strSet(
 	"ask_operator",
 	// recorded traffic
 	"traffic_search", "traffic_get", "traffic_blob", "traffic_messages", "diff_identity",
+	// out-of-band callbacks: a token, a label and a TTL, never a connection
+	"oast_token", "oast_poll",
 )
 
 // ExtractTargets returns the network targets a tool call declares in its

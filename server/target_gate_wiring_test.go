@@ -12,6 +12,7 @@ import (
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/oast"
 	"github.com/Autumn-27/artex/traffic"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -344,6 +345,7 @@ func TestHostToolsDeclareNoTarget(t *testing.T) {
 	tools = append(tools, s.findingRetestTools()...)
 	tools = append(tools, s.platformTools()...)
 	tools = append(tools, traffic.SeedToolMetas()...)
+	tools = append(tools, oast.SeedToolMetas()...)
 	if len(tools) < 25 {
 		t.Fatalf("only %d host tools found", len(tools))
 	}
