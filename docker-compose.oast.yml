@@ -13,5 +13,8 @@ services:
       ARTEX_OAST_ALLOW_NONLOOPBACK: "1"
       ARTEX_OAST_PUBLIC_URL: ${ARTEX_OAST_PUBLIC_URL:?Please set ARTEX_OAST_PUBLIC_URL in .env (the public URL of your tunnel)}
       ARTEX_OAST_ZONE: ${ARTEX_OAST_ZONE:-}
+      # Reverse proxy in front of the listener (CIDR or IP list): its X-Forwarded-For
+      # gives the recorded peer. With a proxy on the host this is the Docker gateway.
+      ARTEX_OAST_TRUSTED_PROXIES: ${ARTEX_OAST_TRUSTED_PROXIES:-}
     ports:
       - "127.0.0.1:${ARTEX_OAST_HOST_PORT:-8790}:8790"

@@ -30,6 +30,7 @@ export ARTEX_OAST_BIND=127.0.0.1:8088                    # optional; loopback on
 | `ARTEX_OAST_ALLOW_NONLOOPBACK` | off | accept a non-loopback bind; for containers only, whose port is then published on the host loopback |
 | `ARTEX_OAST_PUBLIC_URL` | empty | absolute `http(s)` base URL of the operator's tunnel |
 | `ARTEX_OAST_ZONE` | empty | bare DNS zone used to also return `token.zone` |
+| `ARTEX_OAST_TRUSTED_PROXIES` | empty | reverse proxies (CIDRs or IPs, comma separated) whose `X-Forwarded-For` gives the recorded `peer` |
 
 Without `ARTEX_OAST_PUBLIC_URL`, minted URLs point at the loopback listener and
 are useful only for local testing — a target cannot reach your loopback address.
@@ -88,9 +89,13 @@ listener: the target makes the callback, and the agent reads it with
 - Tokens are bound to the task that minted them. A tool call from a different
   task is rejected, and so is a call made outside any task (a chat session),
   unless the token was itself minted outside a task.
-- Behind a tunnel or Docker's port publishing, `peer` is the address of the
-  tunnel or of the Docker gateway, not the target's. Forwarding headers are not
-  trusted, so they are not used to fill it.
+- Behind a reverse proxy, `peer` is the proxy's address unless the proxy is
+  listed in `ARTEX_OAST_TRUSTED_PROXIES`. For a listed peer the listener reads
+  `X-Forwarded-For` from the right and records the first address that is not a
+  trusted proxy, the rule the console's login limit uses; from any other peer
+  the header is ignored, so a target cannot choose the recorded address. With a
+  proxy on the host and ARTEX in Docker, list the Docker gateway of the
+  `artex` network (for example `172.18.0.1`).
 - Deleting a task does not delete its OAST rows yet; purge them by `task_id` if
   callbacks may hold sensitive data.
 
