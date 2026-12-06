@@ -1,0 +1,17 @@
+# Optional out-of-band callback listener (OAST). See docs/oast.md.
+# Enable by adding this overlay to every compose command:
+#   docker compose -f docker-compose.yml -f docker-compose.oast.yml up -d
+# The listener binds the container interface (a container's loopback cannot be
+# published) and the port is published on the HOST loopback only. Point your
+# own tunnel or reverse proxy at 127.0.0.1:${ARTEX_OAST_HOST_PORT:-8790} and set
+# ARTEX_OAST_PUBLIC_URL to its public address in .env.
+services:
+  artex:
+    environment:
+      ARTEX_OAST: "1"
+      ARTEX_OAST_BIND: ":8790"
+      ARTEX_OAST_ALLOW_NONLOOPBACK: "1"
+      ARTEX_OAST_PUBLIC_URL: ${ARTEX_OAST_PUBLIC_URL:?Please set ARTEX_OAST_PUBLIC_URL in .env (the public URL of your tunnel)}
+      ARTEX_OAST_ZONE: ${ARTEX_OAST_ZONE:-}
+    ports:
+      - "127.0.0.1:${ARTEX_OAST_HOST_PORT:-8790}:8790"

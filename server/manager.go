@@ -25,6 +25,7 @@ import (
 	"github.com/Autumn-27/artex/enrich"
 	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/oast"
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/artex/traffic/rewrite"
@@ -268,6 +269,7 @@ type Manager struct {
 	pg          *pgdb.DB
 	assets      *pgdb.AssetStore
 	traffic     *traffic.Traffic       // process-wide recording proxy (may be nil)
+	oast        *oast.OAST             // out-of-band callback listener (nil unless ARTEX_OAST=1)
 	enrich      *enrich.Engine         // engine-side asset auto-completion (DNS/HTTP)
 	interceptor *intercept.Interceptor // user-configured tool-call interception rules
 
@@ -589,6 +591,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	if v, ok, _ := pg.GetSetting(settingWebSearchProxy); ok {
 		m.webSearchProxy = v
 	}
+	m.startOAST()
 	m.enrich = enrich.New(m.assets, m.ProxyAddr, 4)
 	// Panel-side asset probes are agent-triggered: while the sandbox is required,
 	// they leave through the task's sandbox egress policy, as WebFetch and custom
@@ -911,14 +914,16 @@ func encodeJSON(v any) json.RawMessage {
 }
 
 // HostTools are runtime host-provided tools added to EVERY agent's base list (via
-// ToolAugment); the tools table then filters them per-agent binding. Currently the
-// traffic tools, gated by the global capture switch: empty when capture is off, so
-// no agent gets traffic_search/traffic_get regardless of binding.
+// ToolAugment); the tools table then filters them per-agent binding. The traffic
+// tools are gated by the global capture switch: none when capture is off, so no
+// agent gets traffic_search/traffic_get regardless of binding. The OAST tools are
+// present only while the callback listener runs (ARTEX_OAST=1).
 func (m *Manager) HostTools() []actool.CoreTool {
-	if m.traffic == nil || !m.TrafficEnabled() {
-		return nil
+	var tools []actool.CoreTool
+	if m.traffic != nil && m.TrafficEnabled() {
+		tools = append(tools, m.traffic.Tools()...)
 	}
-	return m.traffic.Tools()
+	return append(tools, m.oastTools()...)
 }
 
 func (m *Manager) Assets() *pgdb.AssetStore  { return m.assets }
@@ -1051,6 +1056,7 @@ func (m *Manager) Close() error {
 	if m.traffic != nil {
 		m.traffic.Close()
 	}
+	m.closeOAST()
 	return m.pg.Close()
 }
 
