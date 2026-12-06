@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { Loader2Icon, PlusIcon, SendIcon, XIcon } from "lucide-react";
+import { HistoryIcon, Loader2Icon, PlusIcon, RotateCcwIcon, SendIcon, XIcon } from "lucide-react";
 
 import { HttpCodeBlock } from "@/components/http-code-block";
 import { Badge } from "@/components/ui/badge";
@@ -14,6 +14,21 @@ import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
 import { ApiError, api } from "@/lib/api";
 import { parseRawRequest, splitReplayHeaders } from "@/lib/replay";
+import {
+  activeTab,
+  addTab,
+  clearHistory,
+  closeTab,
+  finishSend,
+  newSession,
+  type ReplayError,
+  type ReplaySession,
+  restoreEntry,
+  SessionCache,
+  selectTab,
+  startSend,
+  updateForm,
+} from "@/lib/replay-session";
 import { httpStatusTone } from "@/lib/status";
 import type { TrafficExchange, TrafficReplayHeader, TrafficReplayResult } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -34,6 +49,15 @@ type ReplayForm = {
 
 let rowKey = 0;
 const toRows = (headers: TrafficReplayHeader[]): HeaderRow[] => headers.map((h) => ({ ...h, key: ++rowKey }));
+// A copy of a form with fresh row keys, for a new tab or a restored entry.
+const copyForm = (f: ReplayForm): ReplayForm => ({
+  ...f,
+  rows: toRows(f.rows.map(({ name, value }) => ({ name, value }))),
+});
+
+type Session = ReplaySession<ReplayForm, TrafficReplayResult>;
+// Drafts survive a look at another exchange; memory only (see replay-session.ts).
+const sessions = new SessionCache<Session>();
 
 function initialForm(exchange: TrafficExchange, raw: string): ReplayForm {
   const parsed = parseRawRequest(raw);
@@ -59,7 +83,7 @@ const ERROR_TITLES: Record<number, string> = {
 };
 
 // The server's message, under a title that says what the status means.
-function describeError(e: unknown): { title: string; message: string } {
+function describeError(e: unknown): ReplayError {
   const message = e instanceof Error ? e.message : String(e);
   if (!(e instanceof ApiError)) return { title: t("Replay failed"), message };
   return { title: ERROR_TITLES[e.status] ?? t("Replay failed ({status})", { status: e.status }), message };
@@ -80,35 +104,59 @@ export function ReplayPanel({
   // Called when the replayed exchange was recorded, so the list can refetch.
   onRecorded: () => void;
 }) {
-  const [form, setForm] = React.useState<ReplayForm>(() => initialForm(exchange, raw));
-  const [sending, setSending] = React.useState(false);
-  const [result, setResult] = React.useState<TrafficReplayResult | null>(null);
-  const [error, setError] = React.useState<{ title: string; message: string } | null>(null);
+  // Keyed on the exchange id, not the object: a list refetch hands a new object
+  // for the same exchange, which must not reset the drafts or drop a send.
+  const exchangeRef = React.useRef(exchange);
+  exchangeRef.current = exchange;
+  const exchangeId = exchange.id;
+  const load = React.useCallback(
+    (): { key: string; session: Session } => ({
+      key: exchangeId,
+      session:
+        sessions.get(exchangeId) ?? newSession<ReplayForm, TrafficReplayResult>(initialForm(exchangeRef.current, raw)),
+    }),
+    [exchangeId, raw],
+  );
+  const [state, setState] = React.useState(load);
+  const [sendingTab, setSendingTab] = React.useState<number | null>(null);
   // Answers for an older exchange are dropped.
   const generation = React.useRef(0);
   const methodListId = React.useId();
   const applyRulesId = React.useId();
 
+  // Another exchange: its own drafts. The same exchange (a refetch, or its
+  // detail loading again) keeps the current drafts and any send in flight.
+  const loadedKey = React.useRef(state.key);
   React.useEffect(() => {
+    if (loadedKey.current === exchangeId) return;
+    loadedKey.current = exchangeId;
     generation.current++;
-    setForm(initialForm(exchange, raw));
-    setSending(false);
-    setResult(null);
-    setError(null);
-  }, [exchange, raw]);
+    setState(load());
+    setSendingTab(null);
+  }, [exchangeId, load]);
+  React.useEffect(() => sessions.set(state.key, state.session), [state]);
 
-  const update = (patch: Partial<ReplayForm>) => setForm((f) => ({ ...f, ...patch }));
+  const session = state.session;
+  const tab = activeTab(session);
+  const { form, result, error } = tab;
+  const sending = sendingTab !== null;
+  const change = (fn: (s: Session) => Session) => setState((st) => ({ ...st, session: fn(st.session) }));
+
+  const update = (patch: Partial<ReplayForm>) => change((s) => updateForm(s, tab.id, (f) => ({ ...f, ...patch })));
   const updateRow = (key: number, patch: Partial<TrafficReplayHeader>) =>
-    setForm((f) => ({ ...f, rows: f.rows.map((r) => (r.key === key ? { ...r, ...patch } : r)) }));
+    change((s) =>
+      updateForm(s, tab.id, (f) => ({ ...f, rows: f.rows.map((r) => (r.key === key ? { ...r, ...patch } : r)) })),
+    );
 
   // Rows the user typed that the server would not send either.
   const ignored = new Set(splitReplayHeaders(form.rows).notSent.map((n) => n.toLowerCase()));
 
   const send = () => {
     const gen = ++generation.current;
-    setSending(true);
-    setError(null);
-    setResult(null);
+    const tabId = tab.id;
+    const sent = copyForm(form);
+    setSendingTab(tabId);
+    change((s) => startSend(s, tabId));
     api
       .trafficReplay({
         method: form.method.trim(),
@@ -120,14 +168,14 @@ export function ReplayPanel({
       })
       .then((r) => {
         if (gen !== generation.current) return;
-        setResult(r);
+        change((s) => finishSend(s, tabId, sent, { result: r }));
         if (r.recorded) onRecorded();
       })
       .catch((e: unknown) => {
-        if (gen === generation.current) setError(describeError(e));
+        if (gen === generation.current) change((s) => finishSend(s, tabId, sent, { error: describeError(e) }));
       })
       .finally(() => {
-        if (gen === generation.current) setSending(false);
+        if (gen === generation.current) setSendingTab(null);
       });
   };
 
@@ -140,6 +188,61 @@ export function ReplayPanel({
 
   return (
     <div className="space-y-4 p-5">
+      <div className="flex flex-wrap items-center gap-1">
+        {session.tabs.map((item, index) => (
+          <div
+            key={item.id}
+            className={cn(
+              "flex items-center rounded-md border text-xs",
+              item.id === tab.id ? "border-primary bg-primary/10" : "border-transparent",
+            )}
+          >
+            <button
+              type="button"
+              className="px-2 py-1 font-mono"
+              aria-pressed={item.id === tab.id}
+              disabled={sending}
+              onClick={() => change((s) => selectTab(s, item.id))}
+            >
+              {t("Tab {n}", { n: index + 1 })}
+              {sendingTab === item.id && <Loader2Icon className="ml-1 inline size-3 animate-spin" />}
+            </button>
+            {session.tabs.length > 1 && (
+              <button
+                type="button"
+                className="pr-1.5 text-muted-foreground hover:text-foreground"
+                aria-label={t("Close tab")}
+                disabled={sending}
+                onClick={() => change((s) => closeTab(s, item.id))}
+              >
+                <XIcon className="size-3" />
+              </button>
+            )}
+          </div>
+        ))}
+        <Button
+          size="icon"
+          variant="ghost"
+          className="size-7"
+          aria-label={t("New tab")}
+          title={t("New tab")}
+          disabled={sending}
+          onClick={() => change((s) => addTab(s, copyForm))}
+        >
+          <PlusIcon />
+        </Button>
+        <Button
+          size="sm"
+          variant="ghost"
+          className="ml-auto text-xs"
+          disabled={sending}
+          onClick={() => update(initialForm(exchange, raw))}
+        >
+          <RotateCcwIcon />
+          {t("Reset to the recorded request")}
+        </Button>
+      </div>
+
       <div className="flex gap-2">
         <Input
           aria-label={t("Method")}
@@ -293,6 +396,53 @@ export function ReplayPanel({
           <div className="-mx-5">
             <HttpCodeBlock raw={result.raw} />
           </div>
+        </div>
+      )}
+
+      {tab.history.length > 0 && (
+        <div className="space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="flex items-center gap-1.5 font-medium text-sm">
+              <HistoryIcon className="size-3.5" />
+              {t("Send history")}
+            </span>
+            <Button size="sm" variant="ghost" disabled={sending} onClick={() => change((s) => clearHistory(s, tab.id))}>
+              {t("Clear history")}
+            </Button>
+          </div>
+          <p className="text-muted-foreground text-xs">
+            {t("Kept in memory for this browser session only; lost on reload.")}
+          </p>
+          <ul className="divide-y rounded-md border text-xs">
+            {tab.history.map((entry) => (
+              <li key={entry.id}>
+                <button
+                  type="button"
+                  className="flex w-full items-center gap-2 px-2 py-1.5 text-left hover:bg-muted/50"
+                  disabled={sending}
+                  onClick={() => change((s) => restoreEntry(s, tab.id, entry.id))}
+                >
+                  <span className="text-muted-foreground tabular-nums">{new Date(entry.at).toLocaleTimeString()}</span>
+                  <span className="font-mono">{entry.form.method}</span>
+                  <span className="min-w-0 flex-1 truncate font-mono">{entry.form.url}</span>
+                  {entry.result ? (
+                    <Badge
+                      variant="secondary"
+                      className={cn("font-mono tabular-nums", httpStatusTone(entry.result.status))}
+                    >
+                      {entry.result.status}
+                    </Badge>
+                  ) : (
+                    <Badge variant="destructive">{t("Error")}</Badge>
+                  )}
+                  {entry.result && (
+                    <span className="text-muted-foreground tabular-nums">{entry.result.duration_ms} ms</span>
+                  )}
+                  {entry.clipped && <Badge variant="outline">{t("truncated")}</Badge>}
+                </button>
+              </li>
+            ))}
+          </ul>
         </div>
       )}
     </div>

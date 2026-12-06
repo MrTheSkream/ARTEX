@@ -2817,5 +2817,9 @@
   "Large file: shown as plain text without line numbers or highlighting.": "Tệp lớn: hiển thị dạng văn bản thuần, không có số dòng hay tô sáng cú pháp.",
   "This image could not be displayed.": "Không thể hiển thị hình ảnh này.",
   "Showing the last {shown} of {total}. Download the file to see all of it.": "Đang hiển thị {shown} cuối cùng trong tổng {total}. Tải tệp xuống để xem toàn bộ.",
-  "Worker #{id} files": "Tệp của worker #{id}"
+  "Worker #{id} files": "Tệp của worker #{id}",
+  "Tab {n}": "Thẻ {n}",
+  "Send history": "Lịch sử gửi",
+  "Reset to the recorded request": "Khôi phục yêu cầu đã ghi",
+  "Kept in memory for this browser session only; lost on reload.": "Chỉ lưu trong bộ nhớ cho phiên trình duyệt này; sẽ mất khi tải lại."
 }
