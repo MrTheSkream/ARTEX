@@ -1,3 +1,4 @@
+import type { LLMCachePolicy, LLMPolicyInput } from "@/lib/types";
 // Real backend client. /api/* is proxied to the Go backend (next.config rewrites).
 // Returns the domain types in lib/types.ts. Shapes match the backend handlers;
 // a few fields the backend serializes differently (e.g. created_at as a unix int)
@@ -293,7 +294,34 @@ async function readBodyCapped(r: Response, maxBytes: number): Promise<Uint8Array
   }
 }
 
+// Task egress view: the allowlist the per-task proxy enforces and the recent decisions read from its
+// audit file. Degraded reads stay 200 (empty entries, scope_error), so every field is optional at runtime.
+export type TaskEgressEntry = {
+  task_id: string;
+  ts: string;
+  host: string;
+  port: number;
+  resolved_ip: string;
+  protocol: string;
+  decision: string;
+  bytes: number;
+};
+
+export type TaskEgressView = {
+  sandbox_mode: string;
+  domains: string[] | null;
+  cidrs: string[] | null;
+  allow_rule_count: number;
+  scope_error: string;
+  audit_written: boolean;
+  audit_size: number;
+  audit_mtime: string;
+  entries: TaskEgressEntry[] | null;
+  entries_truncated: boolean;
+};
+
 export const api = {
+  previewLLMPolicy: (input: LLMPolicyInput) => post<LLMCachePolicy>("/llm/policy", input),
   // Backend application version (injected via ldflags at release, default "dev").
   // build.commit fills in the source revision for local builds, so the top bar
   // can show `dev (abc1234)` instead of a version that identifies nothing.
@@ -541,6 +569,8 @@ export const api = {
 
   // Test scope list of this task (including scopes inherited from source tasks).
   taskScope: (id: string) => get<{ scope: TaskScopeRow[] }>(`/tasks/${id}/scope`),
+  // Enforced sandbox egress allowlist + recent proxy decisions of this task (degraded reads stay 200).
+  taskEgress: (id: string) => get<TaskEgressView>(`/tasks/${id}/egress`),
   // Manually add one test scope row (kind=company/root_domain/subdomain/ip/cidr).
   addTaskScope: (id: string, kind: string, value: string, reason?: string) =>
     post<TaskScopeRow>(`/tasks/${id}/scope`, { kind, value, reason }),
@@ -1225,13 +1255,21 @@ export const api = {
     reasoning_effort = "",
     profile_id?: number,
     streaming = true, // test with the profile's real streaming mode so "streaming works, non-streaming does not" never leaks into conversations
-    session_header_key = "", // non-empty = the test request also carries this custom session header (value is a one-off session id)
+    session_header_key?: string, // omitted keeps the saved setting; explicit empty disables a legacy custom header
     user_agent = "", // non-empty = the test overrides the User-Agent header with this value
     custom_headers = "",
     max_tokens_field?: string, // ""=max_tokens | "max_completion_tokens"; omitted = the stored profile's choice
+    affinity?: Pick<LLMProfile, "session_header_mode" | "session_recovery_mode" | "prompt_cache_key_mode">,
   ) =>
     // reply = the model's actual reply (truncated); the backend marks a profile that replies with nothing as failed
-    post<{ ok: boolean; error?: string; latency_ms?: number; model?: string; reply?: string }>("/llm/test", {
+    post<{
+      ok: boolean;
+      error?: string;
+      latency_ms?: number;
+      model?: string;
+      reply?: string;
+      policy?: { platform: string; session_header: string; prompt_cache_key: boolean; recover_session: boolean };
+    }>("/llm/test", {
       provider,
       model,
       base_url,
@@ -1245,6 +1283,7 @@ export const api = {
       user_agent,
       custom_headers,
       max_tokens_field,
+      ...affinity,
     }),
   llmProfiles: () => get<{ profiles: LLMProfile[] }>("/llm/profiles").then((r) => arr(r.profiles)),
   saveLLMProfile: (p: {
@@ -1270,7 +1309,10 @@ export const api = {
     streaming?: boolean; // true (default) = streaming | false = non-streaming
     max_tokens?: number; // output cap per reply; 0 = not sent, the server default decides
     max_tokens_field?: string; // ""=max_tokens (default) | "max_completion_tokens" (openai format only)
-    session_header_key?: string; // non-empty = send this HTTP header on every request, value = the current session id; "" = not sent
+    session_header_mode?: LLMProfile["session_header_mode"];
+    session_recovery_mode?: LLMProfile["session_recovery_mode"];
+    prompt_cache_key_mode?: LLMProfile["prompt_cache_key_mode"];
+    session_header_key?: string; // custom name; mode selects automatic/custom/off, legacy explicit empty disables
     user_agent?: string; // non-empty = override the User-Agent header on every request; "" = keep the default UA
     custom_headers?: string; // static Bedrock gateway headers; values are write-only
     clear_custom_headers?: boolean;
