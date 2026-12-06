@@ -103,6 +103,11 @@ Plan a short maintenance window for either rotation.
 - `scripts/verify.sh` — reproduces the CI checks locally (gofmt, build, vet, tests,
   web type-check and unit tests, shellcheck, python checks). `--full` adds `-race` and
   the web static build; `--go-only` / `--web-only` narrow the run.
+- `scripts/verify-images.sh` — checks the built images rather than the source: no
+  deployment file pulls a prebuilt ARTEX image, and the binary of each image (copied
+  out, never run) carries none of the indicators of the November 2026 image-only
+  backdoor. Prints each binary's SHA-256 and image ID. Run it after every build and
+  sync; `--allow-missing` skips images not built, `--source-only` skips Docker.
 - `./scripts/backup.sh --help` — backup options.
 
 When Postgres is not configured, database-dependent tests skip themselves; that is
