@@ -714,6 +714,9 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 				fmt.Sprintf("ARTEX_SOCKS_PORT=%d", DefaultSocksPort),
 				"ARTEX_EGRESS_LOG_PATH=/audit/egress.jsonl",
 				"ARTEX_NEVER_CIDRS=" + never,
+				"ARTEX_UTIL_EGRESS_DOMAINS=" + os.Getenv("ARTEX_UTIL_EGRESS_DOMAINS"),
+				"ARTEX_UTIL_EGRESS_CIDRS=" + os.Getenv("ARTEX_UTIL_EGRESS_CIDRS"),
+				"ARTEX_UTIL_EGRESS_ALLOW_ALL=" + os.Getenv("ARTEX_UTIL_EGRESS_ALLOW_ALL"),
 			},
 			"Labels": map[string]string{
 				LabelTask:      taskID,

@@ -50,6 +50,8 @@ func main() {
 		}
 		policy.Never = append(policy.Never, pfx.Masked())
 	}
+	// Utility/research egress lane (global, independent of attack scope).
+	policy.ApplyUtilEgressFromEnv()
 	proxy := sandbox.NewEgressProxy(policy)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -57,7 +59,7 @@ func main() {
 
 	httpAddr := fmt.Sprintf(":%d", httpPort)
 	socksAddr := fmt.Sprintf(":%d", socksPort)
-	log.Printf("[egress-proxy] task=%s http=%s socks5=%s domains=%d cidrs=%d never=%d", taskID, httpAddr, socksAddr, len(domains), len(cidrs), len(policy.Never))
+	log.Printf("[egress-proxy] task=%s http=%s socks5=%s domains=%d cidrs=%d never=%d allow_all=%v", taskID, httpAddr, socksAddr, len(policy.Domains), len(policy.CIDRs), len(policy.Never), policy.AllowAll)
 	if err := proxy.ListenAndServe(ctx, httpAddr, socksAddr); err != nil {
 		log.Fatalf("[egress-proxy] failed: %v", err)
 	}

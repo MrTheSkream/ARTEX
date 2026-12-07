@@ -143,6 +143,12 @@ type EgressPolicy struct {
 	// Kubernetes backend passes cluster and metadata ranges here).
 	Never []netip.Prefix
 
+	// AllowAll, when true, permits egress to ANY public host/IP not in Never
+	// and not default-denied (loopback/RFC1918/IMDS stay blocked). Set from
+	// ARTEX_UTIL_EGRESS_ALLOW_ALL via ApplyUtilEgressFromEnv; it widens only
+	// the utility/research lane, never the private/internal surface.
+	AllowAll bool
+
 	domainSet    map[string]struct{}
 	domainSetLen int
 }
@@ -220,6 +226,9 @@ func (p *EgressPolicy) domainAllowed(host string) bool {
 	h := toLowerFast(strings.TrimSuffix(strings.TrimSpace(host), "."))
 	if h == "" {
 		return false
+	}
+	if p.AllowAll {
+		return true
 	}
 	if p.domainSet != nil && len(p.Domains) == p.domainSetLen {
 		for rem := h; ; {
@@ -354,13 +363,17 @@ func (p *EgressPolicy) ResolveAndCheck(ctx context.Context, host string) (netip.
 		return netip.Addr{}, errors.New("egress denied: empty host")
 	}
 
-	// Literal IP target: allowed ONLY if explicitly in ARTEX_SCOPE_CIDRS.
+	// Literal IP target: allowed if in ARTEX_SCOPE_CIDRS, or (AllowAll) any
+	// public IP that is not Never/default-denied.
 	if addr, err := netip.ParseAddr(h); err == nil {
 		addr = addr.Unmap()
-		if !p.ipInScopeCIDR(addr) {
-			return addr, fmt.Errorf("egress denied: IP %s is not in task scope CIDRs%s", addr, egressScopeHint)
+		if p.ipInScopeCIDR(addr) {
+			return addr, nil
 		}
-		return addr, nil
+		if p.AllowAll && !p.inNever(addr) && !isDefaultDeniedAddr(addr) {
+			return addr, nil
+		}
+		return addr, fmt.Errorf("egress denied: IP %s is not in task scope CIDRs%s", addr, egressScopeHint)
 	}
 
 	// Domain target: must match ARTEX_SCOPE_DOMAINS.
@@ -464,13 +477,17 @@ func (p *EgressPolicy) CheckURL(ctx context.Context, rawURL string) error {
 	if host == "" {
 		return fmt.Errorf("egress denied: URL %q has no host", rawURL)
 	}
-	// Literal IP target: allowed ONLY if explicitly in ScopeCIDRs.
+	// Literal IP target: allowed if in ScopeCIDRs, or (AllowAll) any public IP
+	// that is not Never/default-denied.
 	if addr, err := netip.ParseAddr(host); err == nil {
 		addr = addr.Unmap()
-		if !p.ipInScopeCIDR(addr) {
-			return fmt.Errorf("egress denied: IP %s is not in task scope CIDRs%s", addr, egressScopeHint)
+		if p.ipInScopeCIDR(addr) {
+			return nil
 		}
-		return nil
+		if p.AllowAll && !p.inNever(addr) && !isDefaultDeniedAddr(addr) {
+			return nil
+		}
+		return fmt.Errorf("egress denied: IP %s is not in task scope CIDRs%s", addr, egressScopeHint)
 	}
 	if !p.domainAllowed(host) {
 		return fmt.Errorf("egress denied: domain %q is not in task scope%s", host, egressScopeHint)

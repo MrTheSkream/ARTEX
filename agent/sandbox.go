@@ -228,6 +228,8 @@ func SandboxEgressPolicy(ctx context.Context) *sandbox.EgressPolicy {
 	if err != nil {
 		pol, _ = sandbox.NewEgressPolicy(info.TaskID, nil, nil, nil)
 	}
+	// Utility/research egress lane (global, independent of attack scope).
+	pol.ApplyUtilEgressFromEnv()
 	return pol
 }
 
