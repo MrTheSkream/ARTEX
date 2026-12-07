@@ -15,7 +15,8 @@ RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
       bash ca-certificates curl dnsutils git iputils-ping jq netcat-openbsd \
-      nmap openssh-client perl python3 procps sshpass; \
+      nmap openssh-client perl python3 procps sshpass \
+      proxychains4 smbclient ldap-utils krb5-user redis-tools snmp python3-pip; \
     rm -rf /var/lib/apt/lists/*; \
     groupadd -g 10001 exec; \
     useradd -u 10001 -g 10001 -d /home/exec -m -s /bin/bash exec; \
@@ -39,6 +40,28 @@ RUN chmod -R a+rX /opt/wordlists
 # Transparently tunnel outbound SSH through the task egress proxy (see the conf).
 COPY docker/worker/ssh_config.d/00-artex-proxy.conf /etc/ssh/ssh_config.d/00-artex-proxy.conf
 RUN chmod 0644 /etc/ssh/ssh_config.d/00-artex-proxy.conf
+
+# AD CS abuse tool (certipy) via pip; throwaway image, PEP668 override is fine.
+RUN pip3 install --no-cache-dir --break-system-packages impacket certipy-ad || true
+
+# Transparent SOCKS tunneling for infra clients: shadow each tool in /opt/pcx
+# (prepended to PATH by the runner) with a wrapper that routes it through the
+# task egress SOCKS via proxychains, built from $ALL_PROXY at run time. The agent
+# runs the tool by its normal name; nothing environment-specific is surfaced.
+COPY docker/worker/_artex_pcx /usr/local/bin/_artex_pcx
+RUN set -eux; \
+    chmod 0755 /usr/local/bin/_artex_pcx; \
+    mkdir -p /opt/pcx; \
+    for t in smbclient rpcclient nmblookup ldapsearch redis-cli snmpwalk snmpget kinit klist certipy; do \
+      real="$(command -v "$t" 2>/dev/null || true)"; [ -n "$real" ] || continue; \
+      printf '#!/bin/sh\nexec _artex_pcx %s "$@"\n' "$real" > "/opt/pcx/$t"; \
+    done; \
+    for f in /usr/local/bin/*.py; do \
+      [ -f "$f" ] || continue; b="$(basename "$f")"; \
+      printf '#!/bin/sh\nexec _artex_pcx %s "$@"\n' "$f" > "/opt/pcx/$b"; \
+      printf '#!/bin/sh\nexec _artex_pcx %s "$@"\n' "$f" > "/opt/pcx/impacket-${b%.py}"; \
+    done; \
+    chmod -R a+rx /opt/pcx
 
 USER 10001:10001
 WORKDIR /workspace

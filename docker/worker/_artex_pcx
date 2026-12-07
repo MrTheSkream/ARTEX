@@ -1,0 +1,25 @@
+#!/bin/sh
+# Route the given command's TCP connections through the task egress SOCKS proxy
+# (ALL_PROXY) via proxychains, so infra clients (SMB/LDAP/Kerberos/MSSQL/ADCS/
+# redis/snmp/...) reach non-HTTP services without any per-command flags.
+# No proxy configured -> run the command directly.
+a="${ALL_PROXY:-$all_proxy}"
+a="${a#socks5h://}"; a="${a#socks5://}"; a="${a%/}"
+case "$a" in
+  "") exec "$@" ;;
+  *:*) : ;;
+  *) a="$a:1080" ;;
+esac
+host="${a%%:*}"; port="${a##*:}"
+[ -n "$host" ] && [ -n "$port" ] || exec "$@"
+conf="$(mktemp /tmp/pcx.XXXXXX)" || exec "$@"
+{
+  echo strict_chain
+  echo proxy_dns
+  echo "remote_dns_subnet 224"
+  echo "tcp_read_time_out 15000"
+  echo "tcp_connect_time_out 8000"
+  echo "[ProxyList]"
+  echo "socks5 $host $port"
+} > "$conf"
+exec proxychains4 -q -f "$conf" "$@"
