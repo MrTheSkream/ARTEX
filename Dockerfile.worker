@@ -15,7 +15,7 @@ RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
       bash ca-certificates curl dnsutils git iputils-ping jq netcat-openbsd \
-      nmap openssh-client perl python3 procps; \
+      nmap openssh-client perl python3 procps sshpass; \
     rm -rf /var/lib/apt/lists/*; \
     groupadd -g 10001 exec; \
     useradd -u 10001 -g 10001 -d /home/exec -m -s /bin/bash exec; \
@@ -35,6 +35,10 @@ RUN chmod 0755 /usr/local/bin/artex-exec-wrap
 # Bundled ffuf wordlists: the agent runs in this image, not in the panel.
 COPY wordlists/ /opt/wordlists/
 RUN chmod -R a+rX /opt/wordlists
+
+# Transparently tunnel outbound SSH through the task egress proxy (see the conf).
+COPY docker/worker/ssh_config.d/00-artex-proxy.conf /etc/ssh/ssh_config.d/00-artex-proxy.conf
+RUN chmod 0644 /etc/ssh/ssh_config.d/00-artex-proxy.conf
 
 USER 10001:10001
 WORKDIR /workspace
