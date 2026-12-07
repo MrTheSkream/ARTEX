@@ -1,0 +1,30 @@
+#!/bin/sh
+# Transparent nmap for a connect-only egress path.
+#
+# The task network carries only proxied TCP connects (via the egress SOCKS in
+# ALL_PROXY). Raw scan types, host discovery (ping/ARP) and OS detection need
+# raw packets, which return net-unreach here. So: strip those flags, force a TCP
+# connect scan with no host discovery and no rDNS, and route nmap through the
+# SOCKS via _artex_pcx. The agent just runs `nmap ...` and it works.
+#
+# Note: a full connect scan over SOCKS is slow; scope -p to the ports you need.
+
+BLOCK=" -sS -sU -sA -sW -sM -sN -sF -sX -sO -sY -sZ -sn -sP -sI -O -A -PE -PP -PM -PR -PA -PS -PU -PO -PY --privileged --traceroute --send-eth --send-ip "
+
+i=0
+for arg in "$@"; do
+  case "$BLOCK" in
+    *" $arg "*) continue ;;
+  esac
+  i=$((i + 1))
+  eval "A$i=\$arg"
+done
+
+set --
+j=1
+while [ "$j" -le "$i" ]; do
+  eval "set -- \"\$@\" \"\$A$j\""
+  j=$((j + 1))
+done
+
+exec _artex_pcx /usr/bin/nmap -sT -Pn -n "$@"
