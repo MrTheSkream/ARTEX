@@ -12,13 +12,23 @@ ARG TARGETARCH
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-exec-wrap ./cmd/artex-exec-wrap \
  && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-nmap ./cmd/artex-nmap
 
+# Pivot tooling (chisel + ligolo-ng), built with the same pinned Go toolchain.
+# Native build on an amd64 host (GOBIN install works without cross-compile subdirs).
+RUN set -eux; \
+    GOBIN=/out GOFLAGS=-trimpath CGO_ENABLED=0 go install github.com/jpillora/chisel@v1.10.1; \
+    GOBIN=/out GOFLAGS=-trimpath CGO_ENABLED=0 go install github.com/nicocha30/ligolo-ng/cmd/proxy@v0.8.2; \
+    GOBIN=/out GOFLAGS=-trimpath CGO_ENABLED=0 go install github.com/nicocha30/ligolo-ng/cmd/agent@v0.8.2; \
+    mv /out/proxy /out/ligolo-proxy; \
+    mv /out/agent /out/ligolo-agent
+
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
       bash ca-certificates curl dnsutils git iputils-ping jq netcat-openbsd \
-      nmap openssh-client perl python3 procps sshpass \
-      proxychains4 smbclient ldap-utils krb5-user redis-tools snmp python3-pip; \
+      nmap openssh-client perl python3 procps sshpass socat \
+      proxychains4 smbclient ldap-utils krb5-user redis-tools snmp python3-pip \
+      pipx cargo ruby ruby-dev python3-dev make gcc libffi-dev libssl-dev libreadline-dev; \
     rm -rf /var/lib/apt/lists/*; \
     groupadd -g 10001 exec; \
     useradd -u 10001 -g 10001 -d /home/exec -m -s /bin/bash exec; \
@@ -51,6 +61,23 @@ RUN chmod 0644 /etc/ssh/ssh_config.d/00-artex-proxy.conf
 # AD CS abuse tool (certipy) via pip; throwaway image, PEP668 override is fine.
 RUN pip3 install --no-cache-dir --break-system-packages impacket certipy-ad || true
 
+# Extra AD / post-exploitation tooling (next-gen runs): BloodHound collector,
+# NetExec (nxc), Evil-WinRM. Each is best-effort so one flaky source can't break
+# the image; presence is verified after build. NetExec via pipx-from-git (its
+# official path; cargo above lets the aardwolf dep build if no wheel is available).
+RUN set -eux; \
+    pip3 install --no-cache-dir --break-system-packages bloodhound || true; \
+    PIPX_HOME=/opt/pipx PIPX_BIN_DIR=/usr/local/bin pipx install \
+      --pip-args=--no-cache-dir "git+https://github.com/Pennyw0rth/NetExec" || true; \
+    gem install --no-document evil-winrm || true; \
+    chmod -R a+rX /opt/pipx 2>/dev/null || true
+
+# Pivot binaries built in the Go stage (manage their own connections; not pcx-wrapped).
+COPY --from=wrap-build /out/chisel /usr/local/bin/chisel
+COPY --from=wrap-build /out/ligolo-proxy /usr/local/bin/ligolo-proxy
+COPY --from=wrap-build /out/ligolo-agent /usr/local/bin/ligolo-agent
+RUN chmod 0755 /usr/local/bin/chisel /usr/local/bin/ligolo-proxy /usr/local/bin/ligolo-agent
+
 # Transparent SOCKS tunneling for infra clients: shadow each tool in /opt/pcx
 # (prepended to PATH by the runner) with a wrapper that routes it through the
 # task egress SOCKS via proxychains, built from $ALL_PROXY at run time. The agent
@@ -59,7 +86,7 @@ COPY docker/worker/_artex_pcx /usr/local/bin/_artex_pcx
 RUN set -eux; \
     chmod 0755 /usr/local/bin/_artex_pcx; \
     mkdir -p /opt/pcx; \
-    for t in smbclient rpcclient nmblookup ldapsearch redis-cli snmpwalk snmpget kinit klist certipy; do \
+    for t in smbclient rpcclient nmblookup ldapsearch redis-cli snmpwalk snmpget kinit klist certipy nxc netexec bloodhound-python evil-winrm; do \
       real="$(command -v "$t" 2>/dev/null || true)"; [ -n "$real" ] || continue; \
       printf '#!/bin/sh\nexec _artex_pcx %s "$@"\n' "$real" > "/opt/pcx/$t"; \
     done; \
