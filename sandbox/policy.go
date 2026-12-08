@@ -412,6 +412,33 @@ func (p *EgressPolicy) resolve(ctx context.Context, host string) ([]netip.Addr, 
 	return out, nil
 }
 
+// scopePinnedHost returns the task's single target host address when exactly one
+// scope CIDR pins a single IP (/32 or /128). It lets an in-scope domain with no
+// resolvable public DNS — a virtual host on the target, e.g. *.htb on a lab box —
+// still be reached: the proxy maps the name to the scoped target IP, the same
+// thing a human operator does with an /etc/hosts entry for a vhost they just
+// discovered. It never widens scope (the domain is already allowlisted and the IP
+// is already an in-scope CIDR) and guesses nothing: it returns false unless the
+// single-host IP is unique (e.g. only a wider CIDR, or two distinct /32s).
+func (p *EgressPolicy) scopePinnedHost() (netip.Addr, bool) {
+	var found netip.Addr
+	seen := false
+	for _, pfx := range p.CIDRs {
+		if !pfx.IsSingleIP() {
+			continue
+		}
+		addr := pfx.Addr().Unmap()
+		if p.inNever(addr) || isDefaultDeniedAddr(addr) {
+			continue
+		}
+		if seen && addr != found {
+			return netip.Addr{}, false
+		}
+		found, seen = addr, true
+	}
+	return found, seen
+}
+
 // ResolveAndCheck validates host against the allowlist, resolves DNS once if host is
 // a domain name, checks every resolved IP against default-deny/private/metadata/non-public
 // rules, and returns the pinned IP address to dial directly (zero rebinding window).
@@ -450,6 +477,11 @@ func (p *EgressPolicy) ResolveAndCheck(ctx context.Context, host string) (netip.
 
 	addrs, err := p.resolve(ctx, h)
 	if err != nil || len(addrs) == 0 {
+		// In-scope vhost with no public DNS (a name on the target): pin to the
+		// unique scoped host IP, like an operator's /etc/hosts for a discovered vhost.
+		if pinned, ok := p.scopePinnedHost(); ok {
+			return pinned, nil
+		}
 		return netip.Addr{}, fmt.Errorf("egress denied: dns lookup failed for %q: %v", h, err)
 	}
 	// Prefer an allowed IPv4 address over IPv6 so dual-stack domains work on
@@ -568,9 +600,15 @@ func (p *EgressPolicy) CheckURL(ctx context.Context, rawURL string) error {
 	}
 	addrs, err := p.resolve(ctx, host)
 	if err != nil {
+		if _, ok := p.scopePinnedHost(); ok {
+			return nil
+		}
 		return fmt.Errorf("egress denied: dns lookup failed for %q: %v", host, err)
 	}
 	if len(addrs) == 0 {
+		if _, ok := p.scopePinnedHost(); ok {
+			return nil
+		}
 		return fmt.Errorf("egress denied: dns lookup for %q returned no addresses", host)
 	}
 	for _, rawAddr := range addrs {
