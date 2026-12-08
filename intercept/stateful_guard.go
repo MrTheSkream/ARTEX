@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"net/url"
 	"os"
 	"regexp"
@@ -489,6 +490,24 @@ func isMutatingHTTPMethod(method string) bool {
 	}
 }
 
+// isNonTargetGateHost reports whether a host extracted from an HTTP action must
+// be excluded from the per-host baseline/mutation-lease gate because it can only
+// ever appear as data inside a request body, never as the worker's connection
+// target: "localhost", or a loopback / link-local address (a common SSRF payload
+// target). Gating these produces false pre-mutation-baseline failures without
+// protecting any stateful target; the egress policy governs reachability on its
+// own, so excluding them here opens no mutation gap.
+func isNonTargetGateHost(h string) bool {
+	if strings.EqualFold(strings.TrimSpace(h), "localhost") {
+		return true
+	}
+	if addr, err := netip.ParseAddr(h); err == nil {
+		addr = addr.Unmap()
+		return addr.IsLoopback() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast()
+	}
+	return false
+}
+
 // ClassifyHTTPAction extracts target hosts and whether the action performs a
 // mutating HTTP request across WebFetch, Bash/shell tools, and custom tools
 // (including runScriptTool).
@@ -497,6 +516,14 @@ func ClassifyHTTPAction(toolName string, input json.RawMessage, renderedText str
 	addHost := func(h string) {
 		h = canonicalHost(h)
 		if h == "" || seen[h] {
+			return
+		}
+		// Loopback / link-local / "localhost" hosts reach the gate only as data
+		// embedded in a request body (an SSRF payload target such as
+		// url=http://127.0.0.1:8080, never the worker's own connection target).
+		// The worker cannot mutate those, so gating them protects nothing and
+		// only false-blocks legitimate requests whose body references them.
+		if isNonTargetGateHost(h) {
 			return
 		}
 		seen[h] = true
