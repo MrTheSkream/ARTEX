@@ -428,7 +428,11 @@ func (p *EgressPolicy) scopePinnedHost() (netip.Addr, bool) {
 			continue
 		}
 		addr := pfx.Addr().Unmap()
-		if p.inNever(addr) || isDefaultDeniedAddr(addr) {
+		// The address is already an in-scope CIDR, so only a hard Never deny
+		// (metadata/loopback/cluster ranges) excludes it. Do NOT exclude on
+		// isDefaultDeniedAddr: lab targets are routinely RFC1918 (e.g. 10.129.x
+		// on HTB), and the scope explicitly opens them.
+		if p.inNever(addr) {
 			continue
 		}
 		if seen && addr != found {
