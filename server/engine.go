@@ -740,9 +740,19 @@ func isThinkingOnlyTurn(messages []llm.Message) bool {
 }
 
 func (h steerHooks) PreToolUse(ctx context.Context, name string, input []byte) (bool, string, []byte) {
-	if msg, ok := h.drain(); ok {
-		return true, "[Planner real-time steering] " + msg +
-			"\n(This is the planner's immediate instruction for this intent; the tool call was not executed — adjust your next step accordingly. If it conflicts with your current plan, this takes precedence.)", nil
+	// Deliver a pending planner steer by interrupting the next ACTIONABLE call,
+	// never a write-back/bookkeeping one (record_fact, insert_assets,
+	// report_finding, update_finding_report, record_coverage). Blocking one of
+	// those loses recorded recon/findings for no safety gain and forces the
+	// worker to retry (seen on task 27 #975: a steer nuked insert_assets right
+	// after the port scan). BudgetWrapupBlocks is exactly that set (true =
+	// actionable), so the steer waits for the next actionable tool and
+	// bookkeeping passes straight through.
+	if agent.BudgetWrapupBlocks(name) {
+		if msg, ok := h.drain(); ok {
+			return true, "[Planner real-time steering] " + msg +
+				"\n(This is the planner's immediate instruction for this intent; the tool call was not executed — adjust your next step accordingly. If it conflicts with your current plan, this takes precedence.)", nil
+		}
 	}
 	if h.budget != nil && agent.BudgetWrapupBlocks(name) && h.budget.Exhausted() {
 		return true, agent.WorkerBudgetWrapup, nil
