@@ -63,6 +63,17 @@ RUN chmod 0644 /etc/ssh/ssh_config.d/00-artex-proxy.conf
 # AD CS abuse tool (certipy) via pip; throwaway image, PEP668 override is fine.
 RUN pip3 install --no-cache-dir --break-system-packages impacket certipy-ad || true
 
+# Pre-install the Python libraries offensive scripts most often need, so the
+# agent never has to pip-install at runtime: the worker fs blocks a plain
+# `pip install` (PEP668 externally-managed), which cost budget on task 26 #965
+# (it fell back to `pip install --target`). Throwaway image, PEP668 override fine.
+# Split so a heavy/flaky package (pwntools) can't take the core set down with it.
+RUN pip3 install --no-cache-dir --break-system-packages \
+      requests requests-ntlm requests-toolbelt paramiko ldap3 \
+      pycryptodome dnspython websocket-client websockets \
+      beautifulsoup4 lxml pyyaml || true
+RUN pip3 install --no-cache-dir --break-system-packages pwntools || true
+
 # Extra AD / post-exploitation tooling (next-gen runs): BloodHound collector,
 # NetExec (nxc), Evil-WinRM. Each is best-effort so one flaky source can't break
 # the image; presence is verified after build. NetExec via pipx-from-git (its

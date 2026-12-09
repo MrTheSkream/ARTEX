@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
@@ -24,6 +25,12 @@ type networkScopeStore interface {
 	AddAgentScope(int64, string, string, string, string) (db.TaskScope, error)
 	ApproveLinkedScope(int64, string, string) (db.TaskScope, error)
 }
+
+// naSeen remembers "taskID|host" pairs already returned in_scope, so a repeated
+// network_access for an already-approved host gets a louder "stop asking" reply
+// instead of silently re-confirming. Re-declaring an in-scope host changes
+// nothing and only burns budget (seen ~10× on one host, task 24 #895).
+var naSeen sync.Map
 
 func (t *ToolSet) networkAccess() actool.CoreTool {
 	schema := obj(map[string]any{
@@ -127,7 +134,12 @@ func declareNetworkAccess(ctx context.Context, taskID int64, store networkScopeS
 	}
 	if policy.HostInScope(target.Host) {
 		result["status"] = "in_scope"
-		result["next_action"] = "execute task work; runtime IP checks still apply; this is not a connectivity test"
+		if _, seen := naSeen.LoadOrStore(strconv.FormatInt(taskID, 10)+"|"+target.Host, true); seen {
+			result["already_declared"] = true
+			result["next_action"] = "ALREADY IN SCOPE: you have declared this host before and it is approved. Do NOT call network_access for it again — run your task commands directly. Repeating this call changes nothing and only wastes budget; runtime IP checks still apply."
+		} else {
+			result["next_action"] = "execute task work; runtime IP checks still apply; this is not a connectivity test"
+		}
 		return jsonResult(result)
 	}
 	// Server-trusted auto-approval (opt-in scope_autoapprove_linked): a declared

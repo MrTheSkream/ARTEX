@@ -17,7 +17,9 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/binary"
 	"encoding/xml"
 	"errors"
@@ -27,6 +29,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -50,7 +53,7 @@ var (
 	servicesPath = "/usr/share/nmap/nmap-services"
 )
 
-const supportedHelp = "Supported: -sT -Pn -n -6 -p <ports> -oN <file> -oX <file> --open --reason -v -d -T<0-5> --max-rate <n> --max-retries <n> --unprivileged, and IP address or host name targets."
+const supportedHelp = "Supported: -sT -sV -Pn -n -6 -p <ports> -oN <file> -oX <file> --open --reason -v -d -T<0-5> --max-rate <n> --max-retries <n> --unprivileged, and IP address or host name targets."
 
 const bypassNote = "Do not run /usr/bin/nmap instead: the worker has no direct route, so its filtered or net-unreach results are inconclusive, not evidence."
 
@@ -67,22 +70,26 @@ var rawModes = map[string]string{
 }
 
 type options struct {
-	args       []string
-	ports      []int
-	targets    []string
-	xmlPath    string
-	normalPath string
-	openOnly   bool
-	inFlight   int
-	maxRate    float64
+	args        []string
+	ports       []int
+	targets     []string
+	xmlPath     string
+	normalPath  string
+	openOnly    bool
+	inFlight    int
+	maxRate     float64
+	versionScan bool
 }
 
 type result struct {
-	target string
-	port   int
-	state  string
-	reason string
-	proxy  bool // a TCP connection to the proxy was made
+	target  string
+	port    int
+	state   string
+	reason  string
+	proxy   bool // a TCP connection to the proxy was made
+	product string
+	version string
+	extra   string
 }
 
 func main() {
@@ -109,6 +116,9 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 
 	start := time.Now()
 	results := scan(proxy, opts)
+	if opts.versionScan {
+		detectVersions(proxy, opts, results)
+	}
 	reachedProxy := false
 	for _, r := range results {
 		reachedProxy = reachedProxy || r.proxy
@@ -180,6 +190,14 @@ func parseArgs(args []string, top []int) (*options, error) {
 		case name == "-sT" || name == "-Pn" || name == "-n" || name == "--open" || name == "--reason" ||
 			name == "--unprivileged" || name == "-6" || strings.Trim(name, "-v") == "" || strings.Trim(name, "-d") == "":
 			o.openOnly = o.openOnly || name == "--open"
+		case name == "-sV":
+			o.versionScan = true
+		case name == "--version-light" || name == "--version-all" || name == "--version-trace":
+			// accepted as no-ops: the banner-grab depth is fixed for the task-proxy scan
+		case name == "--version-intensity":
+			if _, err := value(&i, name, attached); err != nil {
+				return nil, err
+			}
 		case name == "--max-retries":
 			v, err := value(&i, name, attached)
 			if err != nil {
@@ -500,6 +518,262 @@ func probe(ctx context.Context, proxy, target string, port int) (state, reason s
 	return stateOpen, "proxy-connect", true
 }
 
+// --- service/version detection (-sV): a light banner grab over the task proxy.
+// It reuses the same SOCKS5 CONNECT path as probe(), so the proxy still decides
+// every connection and no raw packets are sent. Only ports already found open
+// are probed, bounded by scanBudget.
+
+var tlsVPorts = map[int]bool{443: true, 465: true, 563: true, 636: true, 989: true, 990: true, 993: true, 995: true, 4443: true, 8443: true, 9443: true, 10443: true}
+var httpVPorts = map[int]bool{80: true, 280: true, 443: true, 591: true, 593: true, 981: true, 3000: true, 5000: true, 8000: true, 8008: true, 8080: true, 8081: true, 8088: true, 8443: true, 8888: true, 9000: true, 9080: true, 9443: true, 4443: true, 10443: true}
+
+// socksConnect performs one SOCKS5 (RFC 1928, no-auth) CONNECT through the proxy
+// and returns the live connection positioned at the start of the target's own
+// bytes (the bound-address reply is drained first).
+func socksConnect(ctx context.Context, proxy, target string, port int) (net.Conn, error) {
+	var d net.Dialer
+	c, err := d.DialContext(ctx, "tcp", proxy)
+	if err != nil {
+		return nil, err
+	}
+	if dl, ok := ctx.Deadline(); ok {
+		_ = c.SetDeadline(dl)
+	}
+	req := []byte{0x05, 0x01, 0x00}
+	if a, err := netip.ParseAddr(target); err == nil && a.Is4() {
+		b := a.As4()
+		req = append(req, 0x01)
+		req = append(req, b[:]...)
+	} else if err == nil {
+		b := a.As16()
+		req = append(req, 0x04)
+		req = append(req, b[:]...)
+	} else {
+		req = append(req, 0x03, byte(len(target)))
+		req = append(req, target...)
+	}
+	req = binary.BigEndian.AppendUint16(req, uint16(port))
+	buf := make([]byte, 4)
+	if _, err := c.Write([]byte{0x05, 0x01, 0x00}); err != nil {
+		c.Close()
+		return nil, err
+	}
+	if _, err := io.ReadFull(c, buf[:2]); err != nil {
+		c.Close()
+		return nil, err
+	}
+	if buf[0] != 0x05 || buf[1] != 0x00 {
+		c.Close()
+		return nil, errors.New("proxy requires authentication")
+	}
+	if _, err := c.Write(req); err != nil {
+		c.Close()
+		return nil, err
+	}
+	if _, err := io.ReadFull(c, buf); err != nil {
+		c.Close()
+		return nil, err
+	}
+	if buf[0] != 0x05 || buf[1] != 0x00 {
+		c.Close()
+		return nil, errors.New("proxy refused the connection")
+	}
+	switch buf[3] {
+	case 0x01:
+		_, _ = io.CopyN(io.Discard, c, 4+2)
+	case 0x04:
+		_, _ = io.CopyN(io.Discard, c, 16+2)
+	case 0x03:
+		ln := make([]byte, 1)
+		if _, err := io.ReadFull(c, ln); err != nil {
+			c.Close()
+			return nil, err
+		}
+		_, _ = io.CopyN(io.Discard, c, int64(ln[0])+2)
+	default:
+		c.Close()
+		return nil, errors.New("proxy returned an unknown address type")
+	}
+	return c, nil
+}
+
+// grabVersion collects a banner from one open port: the service's own greeting
+// if it speaks first, otherwise the response to a minimal HTTP GET. TLS ports
+// are wrapped first and the certificate common name is recorded.
+func grabVersion(ctx context.Context, proxy, target string, port int) ([]byte, string) {
+	gctx, cancel := context.WithTimeout(ctx, 3*probeTimeout)
+	defer cancel()
+	raw, err := socksConnect(gctx, proxy, target, port)
+	if err != nil {
+		return nil, ""
+	}
+	defer raw.Close()
+	var conn net.Conn = raw
+	tlsInfo := ""
+	if tlsVPorts[port] {
+		sni := target
+		if _, e := netip.ParseAddr(target); e == nil {
+			sni = ""
+		}
+		tc := tls.Client(raw, &tls.Config{InsecureSkipVerify: true, ServerName: sni, MinVersion: tls.VersionTLS10})
+		hctx, hcancel := context.WithTimeout(gctx, probeTimeout)
+		herr := tc.HandshakeContext(hctx)
+		hcancel()
+		if herr != nil {
+			return nil, ""
+		}
+		if cs := tc.ConnectionState(); len(cs.PeerCertificates) > 0 {
+			if cn := cs.PeerCertificates[0].Subject.CommonName; cn != "" {
+				tlsInfo = "TLS:" + cn
+			}
+		}
+		conn = tc
+	}
+	readAll := func(d time.Duration) []byte {
+		_ = conn.SetReadDeadline(time.Now().Add(d))
+		out := make([]byte, 0, 4096)
+		tmp := make([]byte, 2048)
+		for len(out) < 8192 {
+			n, err := conn.Read(tmp)
+			if n > 0 {
+				out = append(out, tmp[:n]...)
+			}
+			if err != nil {
+				break
+			}
+		}
+		return out
+	}
+	banner := readAll(3 * time.Second)
+	if len(banner) == 0 && (httpVPorts[port] || tlsVPorts[port]) {
+		fmt.Fprintf(conn, "GET / HTTP/1.0\r\nHost: %s\r\nUser-Agent: Mozilla/5.0\r\nAccept: */*\r\nConnection: close\r\n\r\n", target)
+		banner = readAll(probeTimeout)
+	}
+	return banner, tlsInfo
+}
+
+func detectVersions(proxy string, o *options, results []result) {
+	ctx, cancel := context.WithTimeout(context.Background(), scanBudget)
+	defer cancel()
+	sem := make(chan struct{}, o.inFlight)
+	var wg sync.WaitGroup
+	for i := range results {
+		if results[i].state != stateOpen {
+			continue
+		}
+		if ctx.Err() != nil {
+			break
+		}
+		sem <- struct{}{}
+		wg.Add(1)
+		go func(r *result) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			banner, tlsInfo := grabVersion(ctx, proxy, r.target, r.port)
+			r.product, r.version, r.extra = fingerprint(r.port, banner, tlsInfo)
+		}(&results[i])
+	}
+	wg.Wait()
+}
+
+var reHTTPServer = regexp.MustCompile(`(?im)^server:\s*(.+?)\s*$`)
+var reTitle = regexp.MustCompile(`(?is)<title[^>]*>\s*(.*?)\s*</title>`)
+
+func addExtra(extra *string, s string) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return
+	}
+	if *extra == "" {
+		*extra = s
+	} else {
+		*extra += "; " + s
+	}
+}
+
+// fingerprint maps a banner to (product, version, extra) for a few well-known
+// text protocols; an unknown banner yields its first printable line as product.
+func fingerprint(port int, banner []byte, tlsInfo string) (product, version, extra string) {
+	extra = tlsInfo
+	if len(banner) == 0 {
+		return "", "", extra
+	}
+	s := string(banner)
+	firstLine := s
+	if i := strings.IndexAny(s, "\r\n"); i >= 0 {
+		firstLine = s[:i]
+	}
+	firstLine = strings.TrimSpace(firstLine)
+	switch {
+	case strings.HasPrefix(s, "SSH-"):
+		if _, after, ok := strings.Cut(strings.TrimPrefix(firstLine, "SSH-"), "-"); ok {
+			parts := strings.SplitN(after, " ", 2)
+			if p, v, ok := strings.Cut(parts[0], "_"); ok {
+				product, version = p, v
+			} else {
+				product = parts[0]
+			}
+			if len(parts) > 1 {
+				addExtra(&extra, strings.TrimSpace(parts[1]))
+			}
+		}
+		return
+	case strings.HasPrefix(s, "HTTP/"):
+		if m := reHTTPServer.FindStringSubmatch(s); m != nil {
+			product = strings.TrimSpace(m[1])
+		} else {
+			product = "http"
+		}
+		if m := reTitle.FindStringSubmatch(s); m != nil && m[1] != "" {
+			t := strings.Join(strings.Fields(m[1]), " ")
+			if len(t) > 60 {
+				t = t[:60]
+			}
+			addExtra(&extra, "title: "+t)
+		}
+		return
+	case port == 3306 && len(banner) > 6:
+		if j := bytes.IndexByte(banner[5:], 0); j > 0 {
+			product, version = "MySQL", strings.TrimSpace(string(banner[5:5+j]))
+		}
+		return
+	case strings.HasPrefix(firstLine, "220 ") && (port == 21 || strings.Contains(strings.ToUpper(s), "FTP")):
+		product, version = "ftp", strings.TrimSpace(strings.TrimPrefix(firstLine, "220 "))
+		return
+	case strings.HasPrefix(firstLine, "220") && strings.Contains(strings.ToUpper(firstLine), "SMTP"):
+		product = "smtp"
+		addExtra(&extra, firstLine)
+		return
+	case strings.HasPrefix(firstLine, "+OK"):
+		product = "pop3"
+		addExtra(&extra, firstLine)
+		return
+	case strings.HasPrefix(firstLine, "* OK"):
+		product = "imap"
+		addExtra(&extra, firstLine)
+		return
+	case strings.HasPrefix(firstLine, "-ERR") || strings.Contains(s, "redis_version:"):
+		product = "redis"
+		if k := strings.Index(s, "redis_version:"); k >= 0 {
+			rest := s[k+len("redis_version:"):]
+			if e := strings.IndexAny(rest, "\r\n"); e >= 0 {
+				version = strings.TrimSpace(rest[:e])
+			}
+		}
+		return
+	}
+	printable := strings.Map(func(r rune) rune {
+		if r >= 0x20 && r < 0x7f {
+			return r
+		}
+		return -1
+	}, firstLine)
+	if len(printable) > 60 {
+		printable = printable[:60]
+	}
+	product = strings.TrimSpace(printable)
+	return
+}
+
 func serviceName(services map[int]string, port int) string {
 	if s := services[port]; s != "" {
 		return s
@@ -548,9 +822,17 @@ func renderNormal(proxy string, o *options, results []result, services map[int]s
 			fmt.Fprintf(&b, "Not shown: %d inconclusive tcp ports (%s)\n", len(unknown), strings.Join(parts, ", "))
 		}
 		if len(listed) > 0 {
-			fmt.Fprintf(&b, "%-9s %-12s %-15s %s\n", "PORT", "STATE", "SERVICE", "REASON")
+			col4 := "REASON"
+			if o.versionScan {
+				col4 = "VERSION"
+			}
+			fmt.Fprintf(&b, "%-9s %-12s %-15s %s\n", "PORT", "STATE", "SERVICE", col4)
 			for _, r := range listed {
-				fmt.Fprintf(&b, "%-9s %-12s %-15s %s\n", strconv.Itoa(r.port)+"/tcp", r.state, serviceName(services, r.port), r.reason)
+				last := r.reason
+				if o.versionScan {
+					last = strings.TrimSpace(r.product + " " + r.version + " " + r.extra)
+				}
+				fmt.Fprintf(&b, "%-9s %-12s %-15s %s\n", strconv.Itoa(r.port)+"/tcp", r.state, serviceName(services, r.port), last)
 			}
 		}
 		if len(unknown) > 0 {
@@ -580,8 +862,11 @@ type xPort struct {
 	PortID   int    `xml:"portid,attr"`
 	State    xState `xml:"state"`
 	Service  struct {
-		Name   string `xml:"name,attr"`
-		Method string `xml:"method,attr"`
+		Name      string `xml:"name,attr"`
+		Product   string `xml:"product,attr,omitempty"`
+		Version   string `xml:"version,attr,omitempty"`
+		ExtraInfo string `xml:"extrainfo,attr,omitempty"`
+		Method    string `xml:"method,attr"`
 	} `xml:"service"`
 }
 
@@ -638,6 +923,9 @@ func renderXML(o *options, results []result, services map[int]string) []byte {
 			}
 			p := xPort{Protocol: "tcp", PortID: r.port, State: xState{State: r.state, Reason: r.reason}}
 			p.Service.Name, p.Service.Method = serviceName(services, r.port), "table"
+			if o.versionScan && (r.product != "" || r.version != "") {
+				p.Service.Product, p.Service.Version, p.Service.ExtraInfo, p.Service.Method = r.product, r.version, r.extra, "probe"
+			}
 			if r.state == stateOpen {
 				h.Status = xState{State: "up", Reason: "proxy-connect"}
 			}

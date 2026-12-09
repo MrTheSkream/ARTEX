@@ -321,12 +321,12 @@ func TestTaskProxyScanRawModesRefused(t *testing.T) {
 	}
 }
 
-// Version detection, scripts and -A are refused before any connection. -sV,
-// -sC, --script and -sTV get the list of supported options; -A is a raw mode.
+// Scripts and -A are refused before any connection. -sC, --script and -sTV get
+// the list of supported options; -A is a raw mode. (-sV is supported now, see
+// TestTaskProxyScanVersionFlagAccepted.)
 func TestTaskProxyScanUnsupportedOptionsRefused(t *testing.T) {
 	useServices(t)
 	for _, tc := range []struct{ name, flag, want string }{
-		{"version detection", "-sV", "option -sV is not supported by the task-proxy scan. Supported: -sT"},
 		{"default scripts", "-sC", "option -sC is not supported by the task-proxy scan. Supported: -sT"},
 		{"script option", "--script=default", "option --script is not supported by the task-proxy scan. Supported: -sT"},
 		{"connect with version detection", "-sTV", "option -sTV is not supported by the task-proxy scan. Supported: -sT"},
@@ -338,7 +338,7 @@ func TestTaskProxyScanUnsupportedOptionsRefused(t *testing.T) {
 			if code != 1 || out != "" || !strings.Contains(errOut, tc.want) {
 				t.Fatalf("%s not refused: exit %d\nstdout:\n%s\nstderr:\n%s", tc.flag, code, out, errOut)
 			}
-			if tc.flag == "-sV" && (!strings.Contains(errOut, " -d ") || !strings.Contains(errOut, " --unprivileged")) {
+			if tc.flag == "-sC" && (!strings.Contains(errOut, " -d ") || !strings.Contains(errOut, " --unprivileged")) {
 				t.Fatalf("the refusal does not list -d and --unprivileged:\n%s", errOut)
 			}
 			time.Sleep(50 * time.Millisecond)
@@ -346,6 +346,21 @@ func TestTaskProxyScanUnsupportedOptionsRefused(t *testing.T) {
 				t.Fatalf("a refused option reached the proxy: audit %q dials %v", a, tp.dials())
 			}
 		})
+	}
+}
+
+// -sV is accepted and turns on version detection; it is additive to the connect
+// scan and does not change which ports are selected.
+func TestTaskProxyScanVersionFlagAccepted(t *testing.T) {
+	o, err := parseArgs([]string{"-sV", "-Pn", "-n", "-p", "80,443", "203.0.113.10"}, nil)
+	if err != nil {
+		t.Fatalf("-sV should be accepted: %v", err)
+	}
+	if !o.versionScan {
+		t.Fatal("-sV did not set versionScan")
+	}
+	if len(o.ports) != 2 {
+		t.Fatalf("-sV changed port selection: %v", o.ports)
 	}
 }
 
