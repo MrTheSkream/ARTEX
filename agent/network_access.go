@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/netip"
 	"strconv"
 	"strings"
@@ -21,6 +22,7 @@ type NetworkAccessRuleReader func(context.Context) ([]db.AssetInterceptRule, err
 
 type networkScopeStore interface {
 	AddAgentScope(int64, string, string, string, string) (db.TaskScope, error)
+	ApproveLinkedScope(int64, string, string) (db.TaskScope, error)
 }
 
 func (t *ToolSet) networkAccess() actool.CoreTool {
@@ -93,6 +95,12 @@ func declareNetworkAccess(ctx context.Context, taskID int64, store networkScopeS
 	if err != nil {
 		return actool.Errorf("NETWORK_POLICY_UNAVAILABLE: invalid task scope"), nil
 	}
+	// Mirror the live egress policy (agent/sandbox.go builds it with the util-egress
+	// research lane): a tooling/research host already reachable via util-egress is in
+	// scope, so HostInScope below returns in_scope for it instead of asking the
+	// operator to approve a destination the worker can already reach. network_access
+	// was the one spot that did not mirror this; applying it here keeps them consistent.
+	policy.ApplyUtilEgressFromEnv()
 	if info.NetworkAccessRules == nil {
 		return actool.Errorf("NETWORK_POLICY_UNAVAILABLE: block policy is unavailable"), nil
 	}
@@ -121,6 +129,27 @@ func declareNetworkAccess(ctx context.Context, taskID int64, store networkScopeS
 		result["status"] = "in_scope"
 		result["next_action"] = "execute task work; runtime IP checks still apply; this is not a connectivity test"
 		return jsonResult(result)
+	}
+	// Server-trusted auto-approval (opt-in scope_autoapprove_linked): a declared
+	// vhost LINKED to the single pinned target host — it does not resolve to any
+	// out-of-scope public IP, so the egress pin serves it to the one already
+	// approved host and grants no new network reach. A domain that resolves to an
+	// external IP is NOT linked and falls through to the manual-approval path.
+	if store != nil {
+		_, ipErr := netip.ParseAddr(target.Host)
+		isDomain := ipErr != nil
+		linked := isDomain && info.AutoApproveLinked && policy.LinkedToPinnedHost(ctx, target.Host)
+		log.Printf("[network_access] task=%d host=%q optin=%v isDomain=%v linked=%v", taskID, target.Host, info.AutoApproveLinked, isDomain, linked)
+		if linked {
+			if _, err := store.ApproveLinkedScope(taskID, target.Host, "Auto-approved (linked to the in-scope target host): "+args.Reason); err == nil {
+				result["status"] = "in_scope"
+				result["auto_approved"] = true
+				result["next_action"] = "auto-approved: this host is a vhost of the in-scope target and pins to it; execute task work, runtime IP checks still apply"
+				return jsonResult(result)
+			} else {
+				log.Printf("[network_access] ApproveLinkedScope failed task=%d host=%q: %v", taskID, target.Host, err)
+			}
+		}
 	}
 	if store == nil {
 		return actool.Errorf("NETWORK_POLICY_UNAVAILABLE: cannot persist an approval request; no access was granted"), nil

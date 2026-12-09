@@ -135,6 +135,10 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 	if err != nil || tid <= 0 {
 		return info, fmt.Errorf("invalid task id %q", taskID)
 	}
+	// Opt-in (default off): auto-approve agent-declared vhosts that are linked to
+	// the single pinned in-scope host. Read once per info build; a toggle applies
+	// to the next run. Resolved server-side in declareNetworkAccess.
+	info.AutoApproveLinked = pg.GetBool("scope_autoapprove_linked", false)
 	var errs []error
 	seenDom := map[string]bool{}
 	seenCIDR := map[string]bool{}

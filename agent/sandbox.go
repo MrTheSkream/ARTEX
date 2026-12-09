@@ -63,6 +63,11 @@ type SandboxRunInfo struct {
 	RefreshScope func(context.Context) ([]string, []string, error)
 	// NetworkAccessRules only checks declarations. Existing target gates still enforce block rules.
 	NetworkAccessRules NetworkAccessRuleReader
+	// AutoApproveLinked enables server-trusted auto-approval of an agent-declared
+	// vhost that resolves only to the task's single pinned in-scope host (so it
+	// grants no new network reach). Opt-in via the scope_autoapprove_linked
+	// setting; false by default, leaving the manual-approval flow unchanged.
+	AutoApproveLinked bool
 }
 
 type sandboxCtxKey struct{}

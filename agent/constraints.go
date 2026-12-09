@@ -51,6 +51,7 @@ func constraintBlock(ts *db.ExplorationStore) string {
 		"An allowance for an operation or method that does not name a target or port, such as 'Public proxies may be used.', is an additional permission, not a complete whitelist of otherwise-authorized work. " +
 		"Explicit scope declarations, restrictions (e.g. 'only', 'limited to', or exclusions), and every deny remain binding boundaries. " +
 		"Permission to use a method by itself neither requires that method nor expands target scope. A goal or assigned intent cannot override those boundaries. " +
-		"Newly discovered targets, ports, or hosts outside the operator's declared scope must be recorded as out-of-scope facts and skipped; do not spawn intents or execute actions for them.)")
+		"Newly discovered targets, ports, or hosts outside the operator's declared scope must be recorded as out-of-scope facts and skipped; do not spawn intents or execute actions for them. " +
+		"The sole exception is a read-only, non-contacting SURFACING step: when such an out-of-scope host or subnet is reachable (directly, or from a foothold you already hold) AND is clearly necessary to reach an unmet goal, additionally record a distinctly-flagged out-of-scope fact that names it (host/CIDR) and why it is needed, as an explicit request for the operator to decide whether to widen scope — still without probing, connecting to, scanning, or exploiting it. Surfacing the boundary is allowed and expected; acting across it is not.)")
 	return b.String()
 }

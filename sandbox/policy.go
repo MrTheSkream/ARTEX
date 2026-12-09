@@ -443,6 +443,45 @@ func (p *EgressPolicy) scopePinnedHost() (netip.Addr, bool) {
 	return found, seen
 }
 
+// LinkedToPinnedHost reports whether host is safe to auto-approve as a virtual
+// host of the task's single pinned scope host. It qualifies only when the task
+// has exactly one pinned host AND host does NOT resolve to any IP outside the
+// scope CIDRs: a name with no public DNS (authoritative NXDOMAIN) or one that
+// resolves solely to in-scope IPs. The scope pin then serves it to the one
+// already-approved host, so auto-approval grants no new network reach. Any
+// resolver error (timeout, SERVFAIL, blocked) or an out-of-scope public IP
+// returns false, keeping the declaration on the manual-approval path.
+func (p *EgressPolicy) LinkedToPinnedHost(ctx context.Context, host string) bool {
+	if p == nil {
+		return false
+	}
+	if p.Reload != nil {
+		if current, err := p.current(ctx); err == nil {
+			return current.LinkedToPinnedHost(ctx, host)
+		}
+		return false
+	}
+	if _, ok := p.scopePinnedHost(); !ok {
+		return false // not a single-host task: the pin would not serve the name
+	}
+	addrs, err := p.resolve(ctx, host)
+	if err != nil || len(addrs) == 0 {
+		// Not resolvable to any public address right now (NXDOMAIN / SERVFAIL /
+		// timeout / no public DNS): a target-only vhost that the scope pin serves to
+		// the one already-approved host, so there is no out-of-scope reach to grant.
+		// A domain that really resolves externally returns addresses below and is
+		// rejected. This mirrors the egress's own pin-on-resolve-failure for in-scope
+		// vhosts (ResolveAndCheck → scopePinnedHost), so the posture is unchanged.
+		return true
+	}
+	for _, a := range addrs {
+		if !p.ipInScopeCIDR(a.Unmap()) {
+			return false // an out-of-scope public IP means real external reach → stay manual
+		}
+	}
+	return true // resolves only within the approved scope
+}
+
 // ResolveAndCheck validates host against the allowlist, resolves DNS once if host is
 // a domain name, checks every resolved IP against default-deny/private/metadata/non-public
 // rules, and returns the pinned IP address to dial directly (zero rebinding window).

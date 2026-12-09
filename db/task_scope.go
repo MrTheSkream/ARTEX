@@ -194,6 +194,36 @@ func (s *AssetStore) AddAgentScope(taskID int64, kind, value, reason, source str
 	return s.addScopeInternal(taskID, kind, value, reason, source, false)
 }
 
+// ApproveLinkedScope records (or promotes an existing row to) an APPROVED
+// subdomain scope entry marked source='auto-linked': the server-trusted
+// auto-approval of an agent-declared vhost that resolves only to the task's
+// single pinned in-scope host. Unlike AddOperatorScope it keeps the distinct
+// 'auto-linked' provenance so the operator can see it was not a manual click.
+// host must already be a validated DNS name (declareNetworkAccess canonicalises it).
+func (s *AssetStore) ApproveLinkedScope(taskID int64, host, reason string) (TaskScope, error) {
+	ts := TaskScope{TaskID: taskID, Kind: "subdomain", Source: "auto-linked", Reason: reason, ApprovedByOperator: true}
+	if taskID <= 0 {
+		return ts, fmt.Errorf("task_id is required")
+	}
+	d := DomainKey(stripHostPort(strings.TrimSpace(host)))
+	if d == "" {
+		return ts, fmt.Errorf("invalid subdomain: %s", host)
+	}
+	ts.Domain = d
+	const q = `
+INSERT INTO task_scope(task_id, kind, company_id, domain, net, value, source, reason, expanded, approved_by_operator)
+VALUES ($1,'subdomain',NULL,$2,NULL,NULL,'auto-linked',NULLIF($3,''),false,true)
+ON CONFLICT (task_id, kind, COALESCE(domain,''), COALESCE(net::text,''), COALESCE(company_id,0), COALESCE(value,''))
+DO UPDATE SET approved_by_operator = TRUE, source = 'auto-linked', expanded = FALSE`
+	var err error
+	if s.tx != nil {
+		_, err = s.tx.Exec(q, taskID, d, reason)
+	} else {
+		_, err = s.db.Exec(q, taskID, d, reason)
+	}
+	return ts, err
+}
+
 func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source string, approvedByOperator bool) (TaskScope, error) {
 	if source == "" {
 		source = "agent"
